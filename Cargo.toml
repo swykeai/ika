@@ -335,3 +335,54 @@ ika-archival = { path = "crates/ika-archival" }
 [patch.crates-io]
 crypto-bigint = { git = "https://github.com/ycscaly/crypto-bigint.git", rev = "8aabcee5" }
 rfc6979 = { git = "https://github.com/RustCrypto/signatures", tag = "rfc6979/v0.5.0-rc.1" }
+
+[patch."https://github.com/MystenLabs/sui"]
+# Patch every sui workspace crate to the listen-address override branch so there's a single
+# version of every type across the dependency graph. Without this, only
+# the two consensus crates would be patched, leaving cross-version
+# Multiaddr / ProtocolConfig / etc. conflicts in their downstream
+# consumers.
+consensus-config = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+consensus-core = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+bin-version = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+mysten-common = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+mysten-metrics = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+mysten-network = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+mysten-service = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+shared-crypto = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui-config = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui-faucet = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui-graphql-rpc = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui-indexer = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui-json = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui-json-rpc-api = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui-json-rpc-types = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui-keys = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui-macros = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui-metrics-push-client = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui-move = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui-move-build = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui-package-management = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui-protocol-config = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui-protocol-config-macros = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui-sdk = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui-simulator = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui-storage = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui-swarm = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui-swarm-config = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui-test-transaction-builder = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui-tls = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui-transaction-checks = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui-types = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+telemetry-subscribers = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+test-cluster = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+typed-store = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+typed-store-error = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+sui-execution = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+move-binary-format = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+move-bytecode-utils = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+move-compiler = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+move-package = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+move-symbol-pool = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }
+move-core-types = { git = "https://github.com/swykeai/sui", branch = "mainnet-v1.51.5-listen-address-override" }

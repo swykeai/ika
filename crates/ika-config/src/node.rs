@@ -304,6 +304,13 @@ pub struct ConsensusConfig {
     pub submit_delay_step_override_millis: Option<u64>,
 
     pub parameters: Option<ConsensusParameters>,
+
+    /// Override the consensus tonic listen address. Without this, the consensus
+    /// server binds 0.0.0.0:<port-from-committee-address>, which collides with
+    /// any wildcard-bound peer service on the same port. When set, consensus
+    /// binds this address instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listen_address: Option<Multiaddr>,
 }
 
 impl ConsensusConfig {
