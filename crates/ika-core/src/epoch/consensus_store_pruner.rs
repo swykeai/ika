@@ -8,7 +8,7 @@ use prometheus::{
     register_int_counter_with_registry, register_int_gauge_with_registry,
 };
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::{sync::mpsc, time::Instant};
 use tracing::{error, info, warn};
@@ -96,7 +96,10 @@ impl ConsensusStorePruner {
                 epoch_prune_period,
             );
 
-            let mut latest_epoch = 0;
+            // Without this, periodic ticks before the first epoch transition would run with
+            // current_epoch=0 and prune nothing — on mainnet that's up to ~24h of dormancy
+            // after every restart, during which old epoch dirs accumulate.
+            let mut latest_epoch = Self::seed_latest_epoch(&base_path, &dir_name_prefix, kind);
             loop {
                 tokio::select! {
                     _ = timeout.tick() => {
@@ -127,6 +130,41 @@ impl ConsensusStorePruner {
                 current_epoch,
             );
         }
+    }
+
+    /// Returns the highest epoch number found among prefix-matching directories under
+    /// `base_path`, or 0 if the directory can't be read or contains no matching entries.
+    /// Used to bootstrap `latest_epoch` so periodic ticks have a meaningful drop boundary
+    /// before the first reconfiguration occurs.
+    fn seed_latest_epoch(base_path: &Path, dir_name_prefix: &str, kind: &str) -> Epoch {
+        let files = match fs::read_dir(base_path) {
+            Ok(f) => f,
+            Err(e) => {
+                info!(
+                    "{kind} store pruner could not seed initial epoch from {base_path:?}: {e:?} (will start at 0)"
+                );
+                return 0;
+            }
+        };
+
+        let mut max_epoch = 0u64;
+        for entry in files.flatten() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            let Some(rest) = name_str.strip_prefix(dir_name_prefix) else {
+                continue;
+            };
+            if let Ok(epoch) = rest.parse::<u64>() {
+                max_epoch = max_epoch.max(epoch);
+            }
+        }
+
+        info!(
+            "{kind} store pruner seeded initial epoch = {max_epoch} from {base_path:?}"
+        );
+        max_epoch
     }
 
     async fn prune_old_epoch_data(
@@ -337,6 +375,46 @@ mod tests {
             assert_eq!(epochs_left.len(), 1);
             assert_eq!(epochs_left[0], 100);
         }
+    }
+
+    #[test]
+    fn test_seed_latest_epoch() {
+        telemetry_subscribers::init_for_testing();
+
+        // Empty / nonexistent dir → 0.
+        let empty = tempfile::tempdir().unwrap().keep();
+        assert_eq!(ConsensusStorePruner::seed_latest_epoch(&empty, "", "consensus"), 0);
+        assert_eq!(
+            ConsensusStorePruner::seed_latest_epoch(&empty, "epoch_", "authority"),
+            0
+        );
+        assert_eq!(
+            ConsensusStorePruner::seed_latest_epoch(
+                std::path::Path::new("/nonexistent/path/that/does/not/exist"),
+                "",
+                "consensus"
+            ),
+            0
+        );
+
+        // Consensus layout: bare numeric dirs, picks the max.
+        let consensus_base = tempfile::tempdir().unwrap().keep();
+        create_epoch_directories(&consensus_base, vec!["7", "42", "300", "other"]);
+        assert_eq!(
+            ConsensusStorePruner::seed_latest_epoch(&consensus_base, "", "consensus"),
+            300
+        );
+
+        // Authority layout: `epoch_<N>` dirs, sibling `perpetual/` and other entries ignored.
+        let authority_base = tempfile::tempdir().unwrap().keep();
+        create_epoch_directories(
+            &authority_base,
+            vec!["epoch_1", "epoch_50", "epoch_302", "perpetual", "epoch_garbage"],
+        );
+        assert_eq!(
+            ConsensusStorePruner::seed_latest_epoch(&authority_base, "epoch_", "authority"),
+            302
+        );
     }
 
     #[tokio::test]
