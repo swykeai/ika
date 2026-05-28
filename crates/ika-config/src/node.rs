@@ -166,6 +166,21 @@ pub struct NodeConfig {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_with_range: Option<RunWithRange>,
+
+    /// Retention window for per-epoch authority DB directories under
+    /// `<db-path>/live/store/epoch_<N>/`. When set, the node deletes `epoch_<N>` dirs older than
+    /// `current_epoch - authority_db_retention_epochs` on each epoch transition (and periodically).
+    /// Leave unset to retain all epochs (legacy behavior — disk usage grows unbounded).
+    ///
+    /// Note: this only prunes per-epoch tables; the shared `<db-path>/live/store/perpetual/`
+    /// directory is never touched.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authority_db_retention_epochs: Option<u64>,
+
+    /// Period for the authority DB pruner background tick. Defaults to 1 hour when
+    /// `authority_db_retention_epochs` is set; ignored otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authority_db_pruner_period_secs: Option<u64>,
 }
 
 fn default_sui_rpc_url() -> String {
@@ -251,6 +266,16 @@ impl NodeConfig {
 
     pub fn consensus_config(&self) -> Option<&ConsensusConfig> {
         self.consensus_config.as_ref()
+    }
+
+    pub fn authority_db_retention_epochs(&self) -> Option<u64> {
+        self.authority_db_retention_epochs
+    }
+
+    pub fn authority_db_pruner_period(&self) -> Duration {
+        self.authority_db_pruner_period_secs
+            .map(Duration::from_secs)
+            .unwrap_or(Duration::from_secs(3_600))
     }
 
     pub fn sui_address(&self) -> SuiAddress {

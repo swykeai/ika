@@ -15,29 +15,29 @@ use tracing::{error, info, warn};
 use typed_store::rocks::safe_drop_db;
 
 struct Metrics {
-    last_pruned_consensus_db_epoch: IntGauge,
-    successfully_pruned_consensus_dbs: IntCounter,
-    error_pruning_consensus_dbs: IntCounterVec,
+    last_pruned_db_epoch: IntGauge,
+    successfully_pruned_dbs: IntCounter,
+    error_pruning_dbs: IntCounterVec,
 }
 
 impl Metrics {
-    fn new(registry: &Registry) -> Self {
+    fn new(registry: &Registry, kind: &str) -> Self {
         Self {
-            last_pruned_consensus_db_epoch: register_int_gauge_with_registry!(
-                "last_pruned_consensus_db_epoch",
-                "The last epoch for which the consensus store was pruned",
+            last_pruned_db_epoch: register_int_gauge_with_registry!(
+                format!("last_pruned_{kind}_db_epoch"),
+                format!("The last epoch for which the {kind} store was pruned"),
                 registry
             )
             .unwrap(),
-            successfully_pruned_consensus_dbs: register_int_counter_with_registry!(
-                "successfully_pruned_consensus_dbs",
-                "The number of consensus dbs successfully pruned",
+            successfully_pruned_dbs: register_int_counter_with_registry!(
+                format!("successfully_pruned_{kind}_dbs"),
+                format!("The number of {kind} dbs successfully pruned"),
                 registry
             )
             .unwrap(),
-            error_pruning_consensus_dbs: register_int_counter_vec_with_registry!(
-                "error_pruning_consensus_dbs",
-                "The number of errors encountered while pruning consensus dbs",
+            error_pruning_dbs: register_int_counter_vec_with_registry!(
+                format!("error_pruning_{kind}_dbs"),
+                format!("The number of errors encountered while pruning {kind} dbs"),
                 &["mode"],
                 registry
             )
@@ -52,18 +52,43 @@ pub struct ConsensusStorePruner {
 }
 
 impl ConsensusStorePruner {
+    /// Pruner for the Mysticeti consensus DB layout where each epoch dir is named with the
+    /// bare epoch number (e.g. `42/`).
     pub fn new(
         base_path: PathBuf,
         epoch_retention: u64,
         epoch_prune_period: Duration,
         registry: &Registry,
     ) -> Self {
-        let (tx_remove, mut rx_remove) = mpsc::channel(1);
-        let metrics = Metrics::new(registry);
+        Self::new_with_filter(
+            base_path,
+            String::new(),
+            "consensus",
+            epoch_retention,
+            epoch_prune_period,
+            registry,
+        )
+    }
 
-        let _handle = spawn_logged_monitored_task!(async {
+    /// Generalized pruner. `dir_name_prefix` is stripped from each directory name before parsing
+    /// the remainder as an epoch number; entries that don't start with the prefix are ignored
+    /// (so sibling directories like `perpetual/` are left alone). `kind` is woven into log lines
+    /// and metric names — pick a stable string per call site to avoid prometheus registration
+    /// collisions.
+    pub fn new_with_filter(
+        base_path: PathBuf,
+        dir_name_prefix: String,
+        kind: &'static str,
+        epoch_retention: u64,
+        epoch_prune_period: Duration,
+        registry: &Registry,
+    ) -> Self {
+        let (tx_remove, mut rx_remove) = mpsc::channel(1);
+        let metrics = Metrics::new(registry, kind);
+
+        let _handle = spawn_logged_monitored_task!(async move {
             info!(
-                "Starting consensus store pruner with epoch retention {epoch_retention} and prune period {epoch_prune_period:?}"
+                "Starting {kind} store pruner with epoch retention {epoch_retention} and prune period {epoch_prune_period:?}"
             );
 
             let mut timeout = tokio::time::interval_at(
@@ -75,15 +100,15 @@ impl ConsensusStorePruner {
             loop {
                 tokio::select! {
                     _ = timeout.tick() => {
-                        Self::prune_old_epoch_data(&base_path, latest_epoch, epoch_retention, &metrics).await;
+                        Self::prune_old_epoch_data(&base_path, &dir_name_prefix, kind, latest_epoch, epoch_retention, &metrics).await;
                     }
                     result = rx_remove.recv() => {
                         if result.is_none() {
-                            info!("Closing consensus store pruner");
+                            info!("Closing {kind} store pruner");
                             break;
                         }
                         latest_epoch = result.unwrap();
-                        Self::prune_old_epoch_data(&base_path, latest_epoch, epoch_retention, &metrics).await;
+                        Self::prune_old_epoch_data(&base_path, &dir_name_prefix, kind, latest_epoch, epoch_retention, &metrics).await;
                     }
                 }
             }
@@ -106,6 +131,8 @@ impl ConsensusStorePruner {
 
     async fn prune_old_epoch_data(
         storage_base_path: &PathBuf,
+        dir_name_prefix: &str,
+        kind: &str,
         current_epoch: Epoch,
         epoch_retention: u64,
         metrics: &Metrics,
@@ -113,7 +140,7 @@ impl ConsensusStorePruner {
         let drop_boundary = current_epoch.saturating_sub(epoch_retention);
 
         info!(
-            "Consensus store prunning for current epoch {}. Will remove epochs < {:?}",
+            "{kind} store pruning for current epoch {}. Will remove epochs < {:?}",
             current_epoch, drop_boundary
         );
 
@@ -122,7 +149,7 @@ impl ConsensusStorePruner {
             Ok(f) => f,
             Err(e) => {
                 error!(
-                    "Can not read the files in the storage path directory for epoch cleanup: {:?}",
+                    "Can not read the files in the {kind} storage path directory for epoch cleanup: {:?}",
                     e
                 );
                 return;
@@ -135,7 +162,7 @@ impl ConsensusStorePruner {
                 Ok(f) => f,
                 Err(e) => {
                     error!(
-                        "Error while cleaning up storage of previous epochs: {:?}",
+                        "Error while cleaning up {kind} storage of previous epochs: {:?}",
                         e
                     );
                     continue;
@@ -143,16 +170,24 @@ impl ConsensusStorePruner {
             };
 
             let name = f.file_name();
-            let file_epoch_string = match name.to_str() {
+            let file_name_str = match name.to_str() {
                 Some(f) => f,
                 None => continue,
             };
 
-            let file_epoch = match file_epoch_string.to_owned().parse::<u64>() {
+            // Strip the configured prefix; skip silently (without an error log) when a sibling
+            // directory like `perpetual/` doesn't match, so unrelated entries in the base path
+            // are left untouched.
+            let epoch_str = match file_name_str.strip_prefix(dir_name_prefix) {
+                Some(rest) => rest,
+                None => continue,
+            };
+
+            let file_epoch = match epoch_str.parse::<u64>() {
                 Ok(f) => f,
                 Err(e) => {
                     error!(
-                        "Could not parse file \"{file_epoch_string}\" in storage path into epoch for cleanup: {:?}",
+                        "Could not parse file \"{file_name_str}\" in {kind} storage path into epoch for cleanup: {:?}",
                         e
                     );
                     continue;
@@ -163,52 +198,52 @@ impl ConsensusStorePruner {
                 const WAIT_BEFORE_FORCE_DELETE: Duration = Duration::from_secs(5);
                 if let Err(e) = safe_drop_db(f.path(), WAIT_BEFORE_FORCE_DELETE).await {
                     warn!(
-                        "Could not prune old consensus storage \"{:?}\" directory with safe approach. Will fallback to force delete: {:?}",
+                        "Could not prune old {kind} storage \"{:?}\" directory with safe approach. Will fallback to force delete: {:?}",
                         f.path(),
                         e
                     );
                     metrics
-                        .error_pruning_consensus_dbs
+                        .error_pruning_dbs
                         .with_label_values(&["safe"])
                         .inc();
 
                     if let Err(err) = fs::remove_dir_all(f.path()) {
                         error!(
-                            "Could not prune old consensus storage \"{:?}\" directory with force delete: {:?}",
+                            "Could not prune old {kind} storage \"{:?}\" directory with force delete: {:?}",
                             f.path(),
                             err
                         );
                         metrics
-                            .error_pruning_consensus_dbs
+                            .error_pruning_dbs
                             .with_label_values(&["force"])
                             .inc();
                     } else {
                         info!(
-                            "Successfully pruned consensus epoch storage directory with force delete: {:?}",
+                            "Successfully pruned {kind} epoch storage directory with force delete: {:?}",
                             f.path()
                         );
-                        let last_epoch = metrics.last_pruned_consensus_db_epoch.get();
+                        let last_epoch = metrics.last_pruned_db_epoch.get();
                         metrics
-                            .last_pruned_consensus_db_epoch
+                            .last_pruned_db_epoch
                             .set(last_epoch.max(file_epoch as i64));
-                        metrics.successfully_pruned_consensus_dbs.inc();
+                        metrics.successfully_pruned_dbs.inc();
                     }
                 } else {
                     info!(
-                        "Successfully pruned consensus epoch storage directory: {:?}",
+                        "Successfully pruned {kind} epoch storage directory: {:?}",
                         f.path()
                     );
-                    let last_epoch = metrics.last_pruned_consensus_db_epoch.get();
+                    let last_epoch = metrics.last_pruned_db_epoch.get();
                     metrics
-                        .last_pruned_consensus_db_epoch
+                        .last_pruned_db_epoch
                         .set(last_epoch.max(file_epoch as i64));
-                    metrics.successfully_pruned_consensus_dbs.inc();
+                    metrics.successfully_pruned_dbs.inc();
                 }
             }
         }
 
         info!(
-            "Completed old epoch data removal process for epoch {:?}",
+            "Completed old {kind} epoch data removal process for epoch {:?}",
             current_epoch
         );
     }
@@ -224,7 +259,7 @@ mod tests {
     #[tokio::test]
     async fn test_remove_old_epoch_data() {
         telemetry_subscribers::init_for_testing();
-        let metrics = Metrics::new(&Registry::new());
+        let metrics = Metrics::new(&Registry::new(), "consensus");
 
         {
             // Epoch 0 should not be removed when it's current epoch.
@@ -237,13 +272,15 @@ mod tests {
 
             ConsensusStorePruner::prune_old_epoch_data(
                 &base_directory,
+                "",
+                "consensus",
                 current_epoch,
                 epoch_retention,
                 &metrics,
             )
             .await;
 
-            let epochs_left = read_epoch_directories(&base_directory);
+            let epochs_left = read_epoch_directories(&base_directory, "");
 
             assert_eq!(epochs_left.len(), 1);
             assert_eq!(epochs_left[0], 0);
@@ -260,13 +297,15 @@ mod tests {
 
             ConsensusStorePruner::prune_old_epoch_data(
                 &base_directory,
+                "",
+                "consensus",
                 current_epoch,
                 epoch_retention,
                 &metrics,
             )
             .await;
 
-            let epochs_left = read_epoch_directories(&base_directory);
+            let epochs_left = read_epoch_directories(&base_directory, "");
 
             assert_eq!(epochs_left.len(), 2);
             assert_eq!(epochs_left[0], 99);
@@ -285,17 +324,61 @@ mod tests {
 
             ConsensusStorePruner::prune_old_epoch_data(
                 &base_directory,
+                "",
+                "consensus",
                 current_epoch,
                 epoch_retention,
                 &metrics,
             )
             .await;
 
-            let epochs_left = read_epoch_directories(&base_directory);
+            let epochs_left = read_epoch_directories(&base_directory, "");
 
             assert_eq!(epochs_left.len(), 1);
             assert_eq!(epochs_left[0], 100);
         }
+    }
+
+    #[tokio::test]
+    async fn test_remove_old_epoch_data_with_prefix() {
+        telemetry_subscribers::init_for_testing();
+        let metrics = Metrics::new(&Registry::new(), "authority");
+
+        // The authority store layout has epoch dirs named `epoch_<N>` alongside a sibling
+        // `perpetual/` directory that must never be deleted.
+        let epoch_retention = 0;
+        let current_epoch = 100;
+
+        let base_directory = tempfile::tempdir().unwrap().keep();
+
+        create_epoch_directories(
+            &base_directory,
+            vec![
+                "epoch_97",
+                "epoch_98",
+                "epoch_99",
+                "epoch_100",
+                "perpetual",
+                "other",
+            ],
+        );
+
+        ConsensusStorePruner::prune_old_epoch_data(
+            &base_directory,
+            "epoch_",
+            "authority",
+            current_epoch,
+            epoch_retention,
+            &metrics,
+        )
+        .await;
+
+        let epochs_left = read_epoch_directories(&base_directory, "epoch_");
+        assert_eq!(epochs_left, vec![100]);
+
+        // perpetual and other sibling dirs must survive.
+        assert!(base_directory.join("perpetual").exists());
+        assert!(base_directory.join("other").exists());
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -319,7 +402,7 @@ mod tests {
         sleep(3 * epoch_prune_period).await;
 
         // We expect the directories to be the same as before
-        let epoch_dirs = read_epoch_directories(&base_directory);
+        let epoch_dirs = read_epoch_directories(&base_directory, "");
         assert_eq!(epoch_dirs.len(), 4);
 
         // Then we update the epoch and instruct to prune for current epoch = 100
@@ -328,7 +411,7 @@ mod tests {
         // We let the pruner run and check again the directories - no directories of epoch < 99 should be left
         sleep(2 * epoch_prune_period).await;
 
-        let epoch_dirs = read_epoch_directories(&base_directory);
+        let epoch_dirs = read_epoch_directories(&base_directory, "");
         assert_eq!(epoch_dirs.len(), 2);
         assert_eq!(epoch_dirs[0], 99);
         assert_eq!(epoch_dirs[1], 100);
@@ -342,13 +425,15 @@ mod tests {
         }
     }
 
-    fn read_epoch_directories(base_directory: &std::path::Path) -> Vec<u64> {
+    fn read_epoch_directories(base_directory: &std::path::Path, prefix: &str) -> Vec<u64> {
         let files = fs::read_dir(base_directory).unwrap();
 
         let mut epochs = Vec::new();
         for file_res in files {
-            let file_epoch_string = file_res.unwrap().file_name().to_str().unwrap().to_owned();
-            if let Ok(file_epoch) = file_epoch_string.parse::<u64>() {
+            let name = file_res.unwrap().file_name().to_str().unwrap().to_owned();
+            if let Some(rest) = name.strip_prefix(prefix)
+                && let Ok(file_epoch) = rest.parse::<u64>()
+            {
                 epochs.push(file_epoch);
             }
         }

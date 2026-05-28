@@ -41,7 +41,7 @@ use ika_config::node_config_metrics::NodeConfigMetrics;
 use ika_config::object_storage_config::{ObjectStoreConfig, ObjectStoreType};
 use ika_config::{ConsensusConfig, NodeConfig};
 use ika_core::authority::AuthorityState;
-use ika_core::authority::authority_per_epoch_store::AuthorityPerEpochStore;
+use ika_core::authority::authority_per_epoch_store::{AuthorityPerEpochStore, EPOCH_DB_PREFIX};
 use ika_core::authority::epoch_start_configuration::EpochStartConfiguration;
 use ika_core::consensus_adapter::{
     CheckConnection, ConnectionMonitorStatus, ConsensusAdapter, ConsensusAdapterMetrics,
@@ -213,6 +213,10 @@ pub struct IkaNode {
 
     shutdown_channel_tx: broadcast::Sender<Option<RunWithRange>>,
     system_checkpoint_store: Arc<SystemCheckpointStore>,
+
+    /// Prunes per-epoch authority store directories (`<db-path>/live/store/epoch_<N>/`) when
+    /// `authority_db_retention_epochs` is configured. None when retention is unset.
+    authority_store_pruner: Option<ConsensusStorePruner>,
 }
 
 impl fmt::Debug for IkaNode {
@@ -600,6 +604,19 @@ impl IkaNode {
         // setup shutdown channel
         let (shutdown_channel, _) = broadcast::channel::<Option<RunWithRange>>(1);
 
+        // Per-epoch authority store directories at <db-path>/live/store/epoch_<N>/ grow
+        // unbounded by default. Spawn a pruner when the operator opts in via config.
+        let authority_store_pruner = config.authority_db_retention_epochs().map(|retention| {
+            ConsensusStorePruner::new_with_filter(
+                config.db_path().join("store"),
+                EPOCH_DB_PREFIX.to_string(),
+                "authority",
+                retention,
+                config.authority_db_pruner_period(),
+                &registry_service.default_registry(),
+            )
+        });
+
         let node = Self {
             config,
             validator_components: Mutex::new(validator_components),
@@ -623,6 +640,7 @@ impl IkaNode {
             sui_connector_service,
             _state_archive_handle: state_archive_handle,
             shutdown_channel_tx: shutdown_channel,
+            authority_store_pruner,
         };
 
         info!("IkaNode started!");
@@ -1474,6 +1492,12 @@ impl IkaNode {
             // Force releasing the current epoch store DB handle, because the
             // Arc<AuthorityPerEpochStore> may linger.
             cur_epoch_store.release_db_handles();
+
+            // Prune only after release_db_handles so the previous epoch's RocksDB is no longer
+            // holding its directory open.
+            if let Some(pruner) = &self.authority_store_pruner {
+                pruner.prune(next_epoch).await;
+            }
 
             info!("Reconfiguration finished, sending exit signal");
         }
